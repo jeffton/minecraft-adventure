@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install a fresh, stopped Minecraft Adventure stack. Run as root after review."""
+"""Install a fresh Minecraft Adventure stack or update only its Velocity proxies."""
 
 import argparse
 import hashlib
@@ -10,6 +10,7 @@ import pwd
 import secrets
 import shutil
 import subprocess
+import tempfile
 import urllib.request
 import uuid
 
@@ -21,8 +22,8 @@ DOWNLOADS = {
         '4ebaf5c9da98c654bb8f17245799943dfb05a285830be4307bfdf7bc9ca024bf',
     ),
     'bin/velocity.jar': (
-        'https://fill-data.papermc.io/v1/objects/0844bcabdcdb4f5b875906fd4c3365bc1bb76918e42bc595ed88ad195258dd75/velocity-4.3.1-45.jar',
-        '0844bcabdcdb4f5b875906fd4c3365bc1bb76918e42bc595ed88ad195258dd75',
+        'https://fill-data.papermc.io/v1/objects/b42e65870c967e066c4ec464fcebfa115658facb676e0cce6077116b094e0b78/velocity-4.4.1-1.jar',
+        'b42e65870c967e066c4ec464fcebfa115658facb676e0cce6077116b094e0b78',
     ),
     'server/plugins/ViaVersion.jar': (
         'https://github.com/ViaVersion/ViaVersion/releases/download/5.12.2/ViaVersion-5.12.2.jar',
@@ -47,17 +48,54 @@ def write(path, content, mode=0o640):
     shutil.chown(path, user='minecraft-adventure', group='minecraft-adventure')
 
 
+def download(relative, destination):
+    url, expected_hash = DOWNLOADS[relative]
+    request = urllib.request.Request(url, headers={'User-Agent': 'minecraft-adventure/1.0 (https://minecraft.roybot.se/)'})
+    with urllib.request.urlopen(request, timeout=120) as response:
+        data = response.read()
+    if hashlib.sha256(data).hexdigest() != expected_hash:
+        raise RuntimeError('Download checksum mismatch: ' + relative)
+    destination.write_bytes(data)
+    destination.chmod(0o640)
+    shutil.chown(destination, user='minecraft-adventure', group='minecraft-adventure')
+
+
+def update_velocity():
+    relative = 'bin/velocity.jar'
+    current = RUNTIME / relative
+    with current.open('rb') as jar:
+        installed = hashlib.file_digest(jar, 'sha256').hexdigest()
+    if installed != DOWNLOADS[relative][1]:
+        with tempfile.TemporaryDirectory(dir=RUNTIME) as directory:
+            staged = Path(directory) / 'velocity.jar'
+            download(relative, staged)
+            previous = Path(directory) / 'previous.jar'
+            previous.hardlink_to(current)
+            previous.replace(RUNTIME / 'velocity.previous.jar')
+            staged.replace(current)
+    subprocess.run([
+        'systemctl', 'try-restart', 'minecraft-adventure-proxy@local.service',
+        'minecraft-adventure-proxy@public.service',
+    ], check=True)
+    print('Updated Velocity. Check startup and run smoke.py for active proxies.')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--whitelist', type=Path, required=True, help='Private JSON file containing human Minecraft name/UUID entries')
+    action = parser.add_mutually_exclusive_group(required=True)
+    action.add_argument('--whitelist', type=Path, help='Fresh install with private human Minecraft name/UUID entries')
+    action.add_argument('--update-velocity', action='store_true', help='Replace the shared proxy JAR; restart only active proxies')
     arguments = parser.parse_args()
+    if os.geteuid() != 0:
+        raise SystemExit('Run installation as root; services run as minecraft-adventure.')
+    if arguments.update_velocity:
+        update_velocity()
+        return
+    if (RUNTIME / 'server/server.properties').exists():
+        raise SystemExit('Existing installation: inspect and update explicitly, do not replace it.')
     humans = json.loads(arguments.whitelist.read_text())
     for player in humans:
         uuid.UUID(player['uuid'])
-    if os.geteuid() != 0:
-        raise SystemExit('Run installation as root; services run as minecraft-adventure.')
-    if (RUNTIME / 'server/server.properties').exists():
-        raise SystemExit('Existing installation: inspect and update explicitly, do not replace it.')
     subprocess.run(['groupadd', '--system', 'minecraft-adventure-project'], check=True)
     subprocess.run([
         'useradd', '--system', '--user-group', '--home-dir', str(RUNTIME),
@@ -80,16 +118,8 @@ def main():
         directory.mkdir(mode=0o2770)
         shutil.chown(directory, user='minecraft-adventure', group='minecraft-adventure-project')
         directory.chmod(0o2770)
-    for relative, (url, expected_hash) in DOWNLOADS.items():
-        request = urllib.request.Request(url, headers={'User-Agent': 'minecraft-adventure/1.0'})
-        with urllib.request.urlopen(request, timeout=120) as response:
-            data = response.read()
-        if hashlib.sha256(data).hexdigest() != expected_hash:
-            raise RuntimeError('Download checksum mismatch: ' + relative)
-        destination = RUNTIME / relative
-        destination.write_bytes(data)
-        destination.chmod(0o640)
-        os.chown(destination, account.pw_uid, account.pw_gid)
+    for relative in DOWNLOADS:
+        download(relative, RUNTIME / relative)
     # The secret stays exclusively in private runtime files, never in source or logs.
     forwarding_secret = secrets.token_hex(32)
     for kind, bind, online, rate in [

@@ -6,7 +6,7 @@ Original classic-arm 64×64 pixel art: platinum hair, blue eyes, dark leather ja
 
 `RoySkin.java` decorates only the offline UUID/name pair for Roy. It preserves identity and non-texture properties. It belongs **only in the local Velocity proxy**, not Paper or the public proxy.
 
-Build and test using Java 25 and the installed Velocity 4.3.1 JAR:
+Build and test using Java 25 and the installed Velocity JAR:
 
 ```sh
 bash server/skins/build.sh
